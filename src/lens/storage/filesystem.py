@@ -46,8 +46,10 @@ class FilesystemStore:
     def __init__(self, root: Path | str) -> None:
         self._root = Path(root)
         self._real: Path | None = None
-        # Held while a put creates its directory and temp file, and while a delete removes empty
-        # directories: otherwise a delete can remove the directory a put has just created.
+        # Held while a put creates its directory and temp file, while a delete removes empty
+        # directories, and while any of them resolves a key's path: otherwise a delete can remove
+        # the directory a put has just created, or one a path is being resolved through, which on
+        # Windows can resolve to another spelling and look like a key outside the root.
         self._dirs = threading.Lock()
 
     @property
@@ -103,8 +105,8 @@ class FilesystemStore:
                     raise
 
     def _put(self, key: str, data: bytes) -> None:
-        path = self._path(key)
         with self._dirs:
+            path = self._path(key)
             self._mkdirs(path.parent)
             fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
         try:
@@ -121,7 +123,8 @@ class FilesystemStore:
             raise
 
     def _get(self, key: str) -> bytes:
-        path = self._path(key)
+        with self._dirs:
+            path = self._path(key)
         if (
             path.is_dir()
         ):  # a directory is not a recording (read_bytes would raise OS-specific errors)
@@ -132,7 +135,8 @@ class FilesystemStore:
             raise RecordingExpired(key) from None
 
     def _delete(self, key: str) -> None:
-        path = self._path(key)
+        with self._dirs:
+            path = self._path(key)
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
         root = self._real_root()
