@@ -3,8 +3,8 @@ name: release
 # Releasing works the way Flockdeck's does (see docs/releasing.md): push a tag like v0.2.0.
 # The release is tested, built on every platform, signed with Flockdeck's release key, published
 # on GitHub, and then put on dl.flockdeck.ai under lens/, where Flockdeck downloads it from.
-# Pushing the tag is the approval: tags cannot be moved or deleted once pushed (a ruleset in
-# terrawost), and the signing key and the bucket's credentials are in the `release` environment,
+# Pushing the tag is the approval: tags cannot be moved or deleted once pushed (a repository
+# ruleset), and the signing key and the bucket's credentials are in the `release` environment,
 # which only a v* tag may deploy to.
 #
 # A run can be repeated, from the tag, with workflow_dispatch: to finish a release whose run

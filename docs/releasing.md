@@ -1,7 +1,7 @@
 # Releasing lens
 
 lens is released the way Flockdeck is: a signed release on GitHub, and the same files on
-dl.flockdeck.ai, the DigitalOcean Space and CDN that Flockdeck downloads its own updates from.
+dl.flockdeck.ai, the bucket and CDN that Flockdeck downloads its own updates from.
 Flockdeck's copy of the process is in its `release.yml`, `scripts/publish-downloads.sh` and
 `cmd/release`. Ours follows them file for file: `release.yaml`, `packaging/publish-downloads.sh`
 and `packaging/release.py`.
@@ -14,7 +14,7 @@ and `packaging/release.py`.
 3. Tag the merge commit and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
 
 Pushing the tag is the approval. There is no reviewer gate; the protection is that a pushed tag
-cannot be moved or deleted (a ruleset in terrawost) and that the signing key and the bucket's
+cannot be moved or deleted (a repository ruleset) and that the signing key and the bucket's
 credentials are only in the `release` environment, which only a `v*` tag can deploy to.
 
 The release workflow then:
@@ -71,8 +71,7 @@ accepted.
 
 The private half is in the `release` environment of this
 repository, as `LENS_SIGNING_KEY`, so a leak from this repository can sign Flockdeck releases too,
-and the other way round. The terrawost change that makes the secret
-(`svc/flockdeck-site/lens_release.tf`) says the same.
+and the other way round. The infrastructure change that makes the secret says the same.
 
 `packaging/release.py` refuses to sign with any other key, so that it cannot produce files that
 Flockdeck would reject. If Flockdeck rotates its key, `PRIMARY_PUBLIC_KEY` and
@@ -87,11 +86,8 @@ notarize its own either.
 
 ## One-time setup, outside this repository
 
-Nothing below is done by the workflows, and none of it can be, since it needs the infrastructure
-repository (terrawost, applied by its owner).
-
-The infrastructure repository (terrawost, `svc/flockdeck-site/lens_release.tf`) makes, on
-`Flockdeck/lens`:
+Nothing below is done by the workflows, and none of it can be, since it needs the private
+infrastructure repository, applied by its owner. That repository makes, on `Flockdeck/lens`:
 
 - the `release` environment, restricted to `v*` tags;
 - its secret `LENS_SIGNING_KEY`, the value of Flockdeck's release key;
@@ -104,7 +100,7 @@ The GitHub token the workspace uses needs Administration and Environments read a
 Secrets read and write, on `Flockdeck/lens`. Without it a tag still builds, signs nothing, and
 stops at the signing step, naming the missing key. v0.1.0 and v0.1.1 have been released this way.
 
-DigitalOcean Spaces keys are per bucket, not per prefix, so that key can write the whole bucket,
+The bucket's keys are per bucket, not per prefix, so that key can write the whole bucket,
 including Flockdeck's own releases and its `latest.json`. A compromised lens release run could
 replace them. The signature limits the harm (files without a valid signature are refused by
 Flockdeck), but the signing key is in the same environment. If that is not acceptable, the other
