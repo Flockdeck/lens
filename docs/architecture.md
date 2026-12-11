@@ -57,7 +57,7 @@ flowchart TB
     api["<b>api/</b> (HTTP)<br/>app.py create_app and lifespan<br/>local.py, limits.py, uploads.py<br/>routers/, deps.py, schemas.py"]
     worker["<b>worker/</b> (background work)<br/>loop.py, processor.py,<br/>queue.py, cleanup.py, retry.py"]
     rs["<b>runtime_settings.py</b><br/>DynamicEnricher<br/>stored setting overrides"]
-    enrich["<b>enrich/</b> (judgement)<br/>base.py, prompt.py,<br/>mock.py, ollama.py, anthropic.py"]
+    enrich["<b>enrich/</b> (judgement)<br/>base.py, prompt.py, attempts.py,<br/>mock.py, ollama.py, anthropic.py"]
     recording["<b>recording/</b> (pure functions over bytes)<br/>parser.py, format.py, metrics.py,<br/>risk.py, files.py, digest.py, models.py"]
     db["<b>db/ and migrations/</b><br/>models.py, session.py, migrate.py<br/>one Alembic revision"]
     storage["<b>storage/</b><br/>RecordingStore, FilesystemStore"]
@@ -874,7 +874,7 @@ The smoke test runs the built executable the way a person would: upload a record
 | What happens when the program starts? | `cli.py`, `api/app.py` (`create_app`, `lifespan`) |
 | How is a file turned into metrics? | `recording/parser.py`, then `metrics.py`, `risk.py`, `digest.py` |
 | How is an item claimed, run and retried? | `worker/loop.py`, `worker/processor.py`, `worker/retry.py` |
-| What does the model see and return? | `enrich/prompt.py`, `enrich/anthropic.py` |
+| What does the model see and return? | `enrich/prompt.py`, `enrich/attempts.py`, `enrich/anthropic.py` |
 | How do settings change without a restart? | `runtime_settings.py`, `api/routers/settings.py` |
 | Why does the UI never wait on the worker? | `db/session.py`, `api/deps.py` (`get_db`) |
 | What guards the local API? | `api/local.py`, `api/limits.py`, `api/uploads.py` |

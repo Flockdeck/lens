@@ -6,7 +6,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 from prometheus_client.platform_collector import PlatformCollector
 from prometheus_client.process_collector import ProcessCollector
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from starlette.responses import Response as StarletteResponse
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
@@ -102,6 +102,45 @@ def create_app(settings: Settings | None = None, *, run_worker: bool = False) ->
 
     engine = make_engine(settings)
 
+    # No interactive docs: the stock page loads its scripts from a CDN, and nothing may call out.
+    app = FastAPI(
+        title="lens",
+        lifespan=_lifespan(settings, engine, run_worker),
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.add_exception_handler(RequestTooLarge, request_too_large_handler)
+    # Added first, so innermost: counts streamed upload bytes (also for chunked bodies).
+    app.add_middleware(BodySizeLimit, max_bytes=settings.max_request_bytes, path="/batches")
+    app.state.settings = settings
+    app.state.engine = engine
+    app.state.sessionmaker = async_sessionmaker[AsyncSession](engine, expire_on_commit=False)
+    app.state.read_sessionmaker = read_sessionmaker(engine)
+    _observe(app)
+
+    app.include_router(health.router)
+    app.include_router(batches.router)
+    app.include_router(sessions.router)
+    app.include_router(stats.router)
+    app.include_router(config.router)
+    app.include_router(settings_router.router)
+    # Added last, so outermost: a request for another host name, or a write from another site's
+    # page, is turned away before anything else sees it. It stands in for an API token
+    # (api/local.py).
+    app.add_middleware(LocalOnly, allowed_hosts=settings.allowed_hosts)
+
+    web_dir = Path(lens.web.__file__).parent
+    app.mount("/", WebFiles(directory=web_dir, html=True), name="web")
+    return app
+
+
+def _lifespan(
+    settings: Settings, engine: AsyncEngine, run_worker: bool
+) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
+    """The app's lifespan: with `run_worker`, the migration and the worker at start, and the
+    worker drained at the end; always, the enricher, store and engine closed at the end."""
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         stop = asyncio.Event()
@@ -123,34 +162,30 @@ def create_app(settings: Settings | None = None, *, run_worker: bool = False) ->
         yield
         if worker is not None:
             stop.set()  # drains: in-flight items get `shutdown_grace_seconds`, then are re-queued
-            try:
-                await worker
-            except Exception as exc:
-                log.warning("worker stopped badly", extra={"exc_type": type(exc).__name__})
+            await _quietly("worker stopped badly", worker)
         enricher = getattr(app.state, "enricher", None)
         if enricher is not None and hasattr(enricher, "aclose"):
-            try:
-                await enricher.aclose()
-            except Exception as exc:
-                log.warning("enricher close failed", extra={"exc_type": type(exc).__name__})
+            await _quietly("enricher close failed", enricher.aclose())
         store = getattr(app.state, "store", None)  # only set once the lazy provider built it
-        try:
-            if store is not None:
-                await store.aclose()
-        except Exception as exc:
-            log.warning("store close failed", extra={"exc_type": type(exc).__name__})
+        if store is not None:
+            await _quietly("store close failed", store.aclose())
         await engine.dispose()
 
-    # No interactive docs: the stock page loads its scripts from a CDN, and nothing may call out.
-    app = FastAPI(title="lens", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_exception_handler(RequestTooLarge, request_too_large_handler)
-    # Added first, so innermost: counts streamed upload bytes (also for chunked bodies).
-    app.add_middleware(BodySizeLimit, max_bytes=settings.max_request_bytes, path="/batches")
-    app.state.settings = settings
-    app.state.engine = engine
-    app.state.sessionmaker = async_sessionmaker[AsyncSession](engine, expire_on_commit=False)
-    app.state.read_sessionmaker = read_sessionmaker(engine)
+    return lifespan
 
+
+async def _quietly(message: str, done: Awaitable[None]) -> None:
+    """Await `done`, logging `message` with the exception's type, and nothing else of it, if it
+    fails: shutting down goes on."""
+    try:
+        await done
+    except Exception as exc:
+        log.warning(message, extra={"exc_type": type(exc).__name__})
+
+
+def _observe(app: FastAPI) -> None:
+    """Set up the app's metrics, and the middleware that gives each request an id, counts and
+    times it, logs it and marks recording data as not to be cached."""
     registry = CollectorRegistry()
     ProcessCollector(registry=registry)
     PlatformCollector(registry=registry)
@@ -211,18 +246,3 @@ def create_app(settings: Settings | None = None, *, run_worker: bool = False) ->
         }
         log.info("request", extra=extra)
         return response
-
-    app.include_router(health.router)
-    app.include_router(batches.router)
-    app.include_router(sessions.router)
-    app.include_router(stats.router)
-    app.include_router(config.router)
-    app.include_router(settings_router.router)
-    # Added last, so outermost: a request for another host name, or a write from another site's
-    # page, is turned away before anything else sees it. It stands in for an API token
-    # (api/local.py).
-    app.add_middleware(LocalOnly, allowed_hosts=settings.allowed_hosts)
-
-    web_dir = Path(lens.web.__file__).parent
-    app.mount("/", WebFiles(directory=web_dir, html=True), name="web")
-    return app
