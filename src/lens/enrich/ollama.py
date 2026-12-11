@@ -11,18 +11,11 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from pydantic import ValidationError
 
 from lens.config import Settings
-from lens.enrich.base import EnrichmentError, EnrichmentResult, RiskNote, StuckPoint
-from lens.enrich.prompt import (
-    PROMPT_VERSION,
-    SYSTEM_PROMPT,
-    LLMEnrichment,
-    build_user_message,
-    output_schema,
-    supplied_seqs,
-)
+from lens.enrich.attempts import Reply, enrich_with_attempts
+from lens.enrich.base import EnrichmentError, EnrichmentResult
+from lens.enrich.prompt import SYSTEM_PROMPT, output_schema
 from lens.recording.models import Analysis
 
 log = logging.getLogger(__name__)
@@ -84,88 +77,30 @@ class OllamaEnricher:
         await self._client.aclose()
 
     async def enrich(self, analysis: Analysis) -> EnrichmentResult:
-        user_message = build_user_message(analysis)
-        allowed_seqs = supplied_seqs(analysis)
-        input_tokens = 0
-        output_tokens = 0
-        max_tokens = self._max_tokens
-        grew = False
-        parsed: LLMEnrichment | None = None
-
-        def fail(message: str, *, retryable: bool = False) -> EnrichmentError:
-            return EnrichmentError(
-                message,
-                retryable=retryable,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-            )
-
-        for attempt in range(1, self._max_attempts + 1):
-            try:
-                body = await self._call(user_message, max_tokens)
-            except EnrichmentError as exc:
-                exc.input_tokens, exc.output_tokens = input_tokens, output_tokens
-                raise
-            prompt_tokens = int(body.get("prompt_eval_count") or 0)
-            input_tokens += prompt_tokens
-            if prompt_tokens >= self._num_ctx:
-                # Ollama answers 200 and drops the start of a prompt that does not fit.
-                log.warning(
-                    "prompt filled the context window (%d tokens); raise OLLAMA_NUM_CTX",
-                    self._num_ctx,
-                )
-            output_tokens += int(body.get("eval_count") or 0)
-
-            if body.get("done_reason") == "length":
-                # The same request would be cut off again: retry once with more room, then stop.
-                if grew:
-                    raise fail(f"output truncated at num_predict={max_tokens}")
-                grew = True
-                max_tokens *= 2
-                log.warning("output hit num_predict, retrying with num_predict=%d", max_tokens)
-                continue
-
-            text = (body.get("message") or {}).get("content") or ""
-            try:
-                parsed = LLMEnrichment.model_validate_json(text)
-                break
-            except ValidationError as exc:
-                # Counts only: validation details can echo model output.
-                log.warning(
-                    "malformed enrichment output attempt=%d/%d errors=%d",
-                    attempt,
-                    self._max_attempts,
-                    exc.error_count(),
-                )
-
-        if parsed is None:
-            raise fail(f"model returned no valid output in {self._max_attempts} attempts")
-
-        # The model may only refer to seqs it was given; drop or null anything else.
-        return EnrichmentResult(
-            summary=parsed.summary,
-            category=parsed.category,
-            outcome=parsed.outcome,
-            frustration=parsed.frustration,
-            stuck_points=[
-                StuckPoint(
-                    description=s.description,
-                    approx_seq=s.approx_seq if s.approx_seq in allowed_seqs else None,
-                )
-                for s in parsed.stuck_points
-            ],
-            prompt_feedback=parsed.prompt_feedback,
-            model_fit=parsed.model_fit,
-            model_fit_reason=parsed.model_fit_reason,
-            risk_notes=[
-                RiskNote(seq=r.seq, explanation=r.explanation)
-                for r in parsed.risk_notes
-                if r.seq in allowed_seqs
-            ],
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
+        return await enrich_with_attempts(
+            self._ask,
+            analysis,
             model=self._model,
-            prompt_version=PROMPT_VERSION,
+            max_tokens=self._max_tokens,
+            max_attempts=self._max_attempts,
+            limit_name="num_predict",
+        )
+
+    async def _ask(self, user_message: str, max_tokens: int) -> Reply:
+        body = await self._call(user_message, max_tokens)
+        prompt_tokens = int(body.get("prompt_eval_count") or 0)
+        if prompt_tokens >= self._num_ctx:
+            # Ollama answers 200 and drops the start of a prompt that does not fit.
+            log.warning(
+                "prompt filled the context window (%d tokens); raise OLLAMA_NUM_CTX",
+                self._num_ctx,
+            )
+        return Reply(
+            text=(body.get("message") or {}).get("content") or "",
+            input_tokens=prompt_tokens,
+            output_tokens=int(body.get("eval_count") or 0),
+            truncated=body.get("done_reason") == "length",
+            stop_reason=body.get("done_reason"),
         )
 
     async def _call(self, user_message: str, max_tokens: int) -> dict[str, Any]:
